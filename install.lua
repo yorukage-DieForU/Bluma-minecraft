@@ -1,7 +1,7 @@
--- GEO MINER universal installer 0.4.0
+-- GEO MINER universal installer 0.4.1
 local miner=[====[
--- GEO MINER 0.4.0 - CC:Tweaked / Advanced Peripherals
-local VERSION='0.4.0'
+-- GEO MINER 0.4.1 - CC:Tweaked / Advanced Peripherals
+local VERSION='0.4.1'
 local FILE='/geominer.state'
 local cfg={radius=8,range=48,protect=5,reserve=160,free=3,scanBudget=80,coal=16}
 local args={...}
@@ -157,9 +157,10 @@ local function ore(b)
 end
 local natural={}
 for _,n in ipairs({'stone','deepslate','tuff','andesite','diorite','granite','dirt','gravel','netherrack','calcite'}) do natural['minecraft:'..n]=true end
+local function water(b) return b and (b.name=='minecraft:water' or b.name=='minecraft:flowing_water') end
 local function safe(b)
  if not b or not b.name then return false end
- if natural[b.name] or (ore(b) and (cfg.priorities[b.name] or 2)>0) then return true end
+ if water(b) or natural[b.name] or (ore(b) and (cfg.priorities[b.name] or 2)>0) then return true end
  for k,v in pairs(b.tags or {}) do local t=type(k)=='string' and k or v; if t=='minecraft:base_stone_overworld' or t=='minecraft:base_stone_nether' or t=='minecraft:dirt' then return true end end
  return false
 end
@@ -186,7 +187,7 @@ local function move(d, mining, returning)
  -- Never break a block on return. Never dig in protected cube.
  for attempt=1,4 do
   local exists,b=inspect()
-  if exists then
+  if exists and not water(b) then
    if not mining or protected(x,y,z) or not safe(b) or free()<cfg.free then return false,('Obstaculo %s em %d,%d,%d'):format(b.name,x,y,z) end
    if not dig() then return false,'falha ao escavar' end
    if ore(b) then
@@ -301,7 +302,7 @@ local function plan(target)
    for d,v in ipairs(dirs) do
     local x,y,z=n.x+v[1],n.y+v[2],n.z+v[3]; local k=key(x,y,z); local block=map[k]
     if inRange(x,y,z) and math.max(math.abs(x-s.x),math.abs(y-s.y),math.abs(z-s.z))<=cfg.radius and withinY(y) and not protected(x,y,z) and (not block or safe(block)) then
-     local g=n.g+(block and 3 or 1)
+     local g=n.g+(water(block) and 2 or block and 3 or 1)
      if not best[k] or g<best[k] then best[k]=g; open[#open+1]={x=x,y=y,z=z,g=g,f=g+h(x,y,z),parent=n,d=d} end
     end
    end
@@ -344,20 +345,27 @@ local function travelLayer(goal)
    remember(blocks); lastScanY=s.y
    local delta=direction==6 and -1 or 1
    local candidates={}
-   for _,step in ipairs({2,1}) do
-    local y=s.y+delta*math.min(step,math.abs(dy-s.y))
-    for _,v in ipairs({{1,0},{-1,0},{0,1},{0,-1},{2,0},{-2,0},{0,2},{0,-2}}) do
-     local x,z=s.x+v[1],s.z+v[2]; local b=map[key(x,y,z)]
-     if inRange(x,y,z) and not protected(x,y,z) and (not b or safe(b)) then candidates[#candidates+1]={x=x,y=y,z=z} end
-    end
+   -- Search across the scanned volume, not just the two adjacent columns.
+   local radius=math.min(cfg.radius,8)
+   for step=math.min(radius,math.abs(dy-s.y)),1,-1 do
+    local y=s.y+delta*step
+    for dx=-radius,radius do for dz=-radius,radius do
+     local x,z=s.x+dx,s.z+dz; local b=map[key(x,y,z)]
+     if inRange(x,y,z) and not protected(x,y,z) and (not b or safe(b)) then
+      candidates[#candidates+1]={x=x,y=y,z=z,score=math.abs(dx)+math.abs(dz)-step*2+(water(b) and 2 or 0)}
+     end
+    end end
    end
+   table.sort(candidates,function(a,b) return a.score<b.score end)
    local progressed=false
-   for _,target in ipairs(candidates) do
-    if remote.abort or free()<cfg.free then break end
+   local originY=s.y
+   for i=1,math.min(#candidates,48) do
+    if remote.abort or expired() or free()<cfg.free then break end
+    local target=candidates[i]
     local old=#s.path
     if approach(target) or #s.path>old then progressed=true; break end
    end
-   if not progressed then return false,e or 'acesso bloqueado' end
+   if not progressed then return false,'Sem desvio seguro: '..tostring(e or 'acesso bloqueado') end
   end
   if s.y==before then failures=failures+1 else failures=0 end
   if failures>=3 then return false,'sem progresso vertical' end
@@ -401,7 +409,7 @@ local function mission()
  local ok,e=service(); if not ok then remote.status='BLOCKED'; recordReason(e); return false end
  cfg.activeReport={id=tostring(os.getComputerID())..'-'..os.epoch('utc'),goal=goal,requested=cfg.mineSeconds,times={},ores={},items={}}; reportPhase('access'); remote.deadline=now()+cfg.missionSeconds; remote.status='ACCESS'; recordReason('Acesso Y '..goal)
  -- User prepares a straight six-block exit, outside protected cube.
- for i=1,cfg.protect+1 do if not move(s.homeDir,false,false) then reportPhase('returning'); remote.status='RETURNING'; local h,e=home(); recordReason('Corredor livre de 6 blocos necessario: '..tostring(e or '')); if h then finishReport(false,cfg.lastReason) end; remote.status=h and 'HOME' or 'BLOCKED'; return false end end
+ for i=1,cfg.protect+1 do local moved,why=move(s.homeDir,false,false); if not moved then reportPhase('returning'); remote.status='RETURNING'; local h,e=home(); recordReason('Corredor livre de 6 blocos necessario: '..tostring(why or '')); if h then finishReport(false,cfg.lastReason) end; remote.status=h and 'HOME' or 'BLOCKED'; return false end end
  local reached,reason=travelLayer(goal)
  if reached then remote.deadline=nil; remote.mineDeadline=now()+cfg.mineSeconds; remote.status='MINING'; reportPhase('mining') end
  if not reached then if expired() then reason='Tempo limite de acesso' end; print('Acesso: '..tostring(reason)) end
@@ -494,7 +502,7 @@ end
 poll=function(force)
  if not cfg.controller or not remote.active then return true end
  local now=os.clock(); if not force and now<remote.next then return true end
- remote.next=now+3
+ remote.next=now+((cfg.offline=='continue' and now-remote.last>10) and 12 or 3)
  if cfg.activeReport and remote.phaseStart and now-remote.phaseStart>=15 then reportPhase(cfg.activeReport.phase) end
  local restored,why=restoreScanner()
  local side,slot=scannerSide(),modemSlot()
@@ -502,7 +510,7 @@ poll=function(force)
  local swapped,err=swap(side,slot); if not swapped then print(tostring(err)); remote.abort=true; remote.continuous=false; return false end
  local ok,err=pcall(function()
   rednet.open(side)
-  rednet.send(cfg.controller,{kind='poll',report=cfg.reports and cfg.reports[1],reports=cfg.reports,activeReport=reportView(),version=VERSION,reason=cfg.lastReason,status=remote.paused and 'PAUSED' or remote.status,pos=s and {s.x,s.y,s.z},origin=s and (s.absolute or cfg.manualHome),route=s and #s.path,fuel=turtle.getFuelLevel(),free=free(),counts=remote.counts,catalog=cfg.catalog,priorities=cfg.priorities,mineMode=cfg.mineMode,layer=desiredY(),offline=cfg.offline,timers={cfg.mineSeconds,cfg.missionSeconds,cfg.dockSeconds},remaining=(remote.deadline or remote.mineDeadline) and math.max(0,math.floor((remote.deadline or remote.mineDeadline)-now()))},PROTO)
+  rednet.send(cfg.controller,{kind='poll',reports=cfg.reports,activeReport=reportView(),version=VERSION,reason=cfg.lastReason,status=remote.paused and 'PAUSED' or remote.status,pos=s and {s.x,s.y,s.z},origin=s and (s.absolute or cfg.manualHome),route=s and #s.path,fuel=turtle.getFuelLevel(),free=free(),counts=remote.counts,catalog=cfg.catalog,priorities=cfg.priorities,mineMode=cfg.mineMode,layer=desiredY(),offline=cfg.offline,timers={cfg.mineSeconds,cfg.missionSeconds,cfg.dockSeconds},remaining=(remote.deadline or remote.mineDeadline) and math.max(0,math.floor((remote.deadline or remote.mineDeadline)-now()))},PROTO)
   local deadline=os.clock()+2
   repeat
    local id,msg=rednet.receive(PROTO,math.max(0,deadline-os.clock()))
@@ -515,6 +523,7 @@ poll=function(force)
   until not id or os.clock()>=deadline
   rednet.close(side)
  end)
+ if not ok then pcall(rednet.close,side) end
  local restored,why=restoreScanner()
  if not restored then remote.abort=true; remote.continuous=false; print(why); return false end
  if not ok then print('Radio: '..tostring(err)) end
@@ -643,7 +652,7 @@ while true do
 end
 ]====]
 local control=[====[
--- GEO MINER CONTROL 0.4.0
+-- GEO MINER CONTROL 0.4.1
 local protocol='geominer.v3'
 local side
 for _,n in ipairs(peripheral.getNames()) do if peripheral.hasType(n,'modem') and peripheral.call(n,'isWireless') then side=n; break end end
@@ -668,8 +677,9 @@ local function restore()
  local p=path(); if not fs.exists(p) then p=p..'.bak' end
  if fs.exists(p) then local f=fs.open(p,'r'); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=='table' then last=d.message; lastTime=d.time; history=d.history or {}; pending=d.pending; queue=d.queue or {}; ack=d.ack; reportId=d.reportId; seq=math.max(seq,d.seq or 0) end end
 end
+local function latestReport(m) return m and ((m.reports and m.reports[1]) or m.report) end
 local function persist()
- local p=path(); local f=assert(fs.open(p..'.tmp','w')); f.write(textutils.serialize({message=last,time=lastTime,history=history,pending=pending,queue=queue,ack=ack,seq=seq,reportId=reportId})); f.close()
+ local p=path(); local f=assert(fs.open(p..'.tmp','w')); f.write(textutils.serialize({message=last,time=lastTime,history=history,pending=pending,queue=queue,ack=ack,seq=seq,reportId=reportId},{allow_repetitions=true})); f.close()
  if fs.exists(p) then if fs.exists(p..'.bak') then fs.delete(p..'.bak') end; fs.move(p,p..'.bak') end
  fs.move(p..'.tmp',p)
 end
@@ -686,7 +696,7 @@ local function listen()
  while true do
   local id,m=rednet.receive(protocol)
   if id==target and type(m)=='table' then
-   if m.kind=='poll' then last=m; if m.report and m.report.id~=reportId then reportId=m.report.id; notify("Missao recebida! [4] Relatorios"); end; seen=os.clock(); lastTime=os.epoch('utc'); if type(m.pos)=='table' then local prev=history[#history]; if not prev or prev[1]~=m.pos[1] or prev[2]~=m.pos[2] or prev[3]~=m.pos[3] then history[#history+1]={m.pos[1],m.pos[2],m.pos[3]}; if #history>100 then table.remove(history,1) end end end; persist(); rednet.send(id,pending or {kind='command',cmd='status'},protocol)
+   if m.kind=='poll' then last=m; local latest=latestReport(m); if latest and latest.id~=reportId then reportId=latest.id; notify("Missao recebida! [4] Relatorios"); end; seen=os.clock(); lastTime=os.epoch('utc'); if type(m.pos)=='table' then local prev=history[#history]; if not prev or prev[1]~=m.pos[1] or prev[2]~=m.pos[2] or prev[3]~=m.pos[3] then history[#history+1]={m.pos[1],m.pos[2],m.pos[3]}; if #history>100 then table.remove(history,1) end end end; persist(); rednet.send(id,pending or {kind='command',cmd='status'},protocol)
    elseif m.kind=='ack' and pending and m.seq==pending.seq then ack=pending.cmd..': '..(m.accepted and 'Aceito' or 'Recusado'); pending=table.remove(queue,1); if not m.accepted then queue={}; pending=nil end; notify(ack); persist() end
   end
  end
@@ -699,7 +709,7 @@ local function send(m)
  ack='Aguardando contato: '..m.cmd; notify(ack); persist()
 end
 local function advanced()
- print('GEO MINER CONTROL 0.4.0 | ID '..os.getComputerID()..' | Turtle '..target)
+ print('GEO MINER CONTROL 0.4.1 | ID '..os.getComputerID()..' | Turtle '..target)
  print('start return pause resume status catalog priority all limits range stats pair locate history home exit\nmode offline addore timers preset')
  while true do
   write('> '); local line=read(); local a={}; for w in line:gmatch('%S+') do a[#a+1]=w end
@@ -738,7 +748,7 @@ local function draw()
   line('Estado: '..(names[m.status] or m.status or 'Sem dados'))
   line('Alvo Y '..tostring(m.layer or '?')..' | Fuel '..tostring(m.fuel or '?'))
   line('Slots livres: '..tostring(m.free or '?')..' / 16')
-  local r=m.activeReport; if r then line('Mineracao: '..fmt(r.times.mining)..' / '..fmt(r.requested)); line('Acesso: '..fmt(r.times.access)..' | Ores: '..sum(r.ores)) else line('Mineracao: --'); line('Ultima: '..(m.report and sum(m.report.items)..' itens no bau' or 'sem relatorio')) end
+  local r=m.activeReport; if r then line('Mineracao: '..fmt(r.times.mining)..' / '..fmt(r.requested)); line('Acesso: '..fmt(r.times.access)..' | Minerios: '..sum(r.ores)) else line('Mineracao: --'); line('Ultima: '..(latestReport(m) and sum(latestReport(m).items)..' itens no bau' or 'sem relatorio')) end
   line('Motivo: '..tostring(m.reason or '--'),colors.lightGray)
   line('Comando: '..tostring(ack or '--'),colors.lightGray)
   line('Fila: '..(#queue+(pending and 1 or 0))..' | '..(m.version or '?'))
@@ -830,5 +840,5 @@ if fs.exists(startup) and not fs.isDir(startup) then
 end
 if fs.exists('/startup') or fs.isDir('/startup.lua') then canWrite=false; print('Startup existente: inicio automatico nao alterado') end
 if canWrite then local h=assert(fs.open(startup,'w')); h.write(boot); h.close() end
-print(args[1]=='clean' and 'Instalado 0.4.0. Configure HOME e pareamento novamente.' or 'Instalado 0.4.0. HOME, config e pareamento preservados.')
+print(args[1]=='clean' and 'Instalado 0.4.1. Configure HOME e pareamento novamente.' or 'Instalado 0.4.1. HOME, config e pareamento preservados.')
 print(turtle and 'Execute geominer' or 'Execute control')

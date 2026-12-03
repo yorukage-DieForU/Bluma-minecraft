@@ -1,4 +1,4 @@
--- GEO MINER CONTROL 0.4.0
+-- GEO MINER CONTROL 0.4.1
 local protocol='geominer.v3'
 local side
 for _,n in ipairs(peripheral.getNames()) do if peripheral.hasType(n,'modem') and peripheral.call(n,'isWireless') then side=n; break end end
@@ -23,8 +23,9 @@ local function restore()
  local p=path(); if not fs.exists(p) then p=p..'.bak' end
  if fs.exists(p) then local f=fs.open(p,'r'); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=='table' then last=d.message; lastTime=d.time; history=d.history or {}; pending=d.pending; queue=d.queue or {}; ack=d.ack; reportId=d.reportId; seq=math.max(seq,d.seq or 0) end end
 end
+local function latestReport(m) return m and ((m.reports and m.reports[1]) or m.report) end
 local function persist()
- local p=path(); local f=assert(fs.open(p..'.tmp','w')); f.write(textutils.serialize({message=last,time=lastTime,history=history,pending=pending,queue=queue,ack=ack,seq=seq,reportId=reportId})); f.close()
+ local p=path(); local f=assert(fs.open(p..'.tmp','w')); f.write(textutils.serialize({message=last,time=lastTime,history=history,pending=pending,queue=queue,ack=ack,seq=seq,reportId=reportId},{allow_repetitions=true})); f.close()
  if fs.exists(p) then if fs.exists(p..'.bak') then fs.delete(p..'.bak') end; fs.move(p,p..'.bak') end
  fs.move(p..'.tmp',p)
 end
@@ -41,7 +42,7 @@ local function listen()
  while true do
   local id,m=rednet.receive(protocol)
   if id==target and type(m)=='table' then
-   if m.kind=='poll' then last=m; if m.report and m.report.id~=reportId then reportId=m.report.id; notify("Missao recebida! [4] Relatorios"); end; seen=os.clock(); lastTime=os.epoch('utc'); if type(m.pos)=='table' then local prev=history[#history]; if not prev or prev[1]~=m.pos[1] or prev[2]~=m.pos[2] or prev[3]~=m.pos[3] then history[#history+1]={m.pos[1],m.pos[2],m.pos[3]}; if #history>100 then table.remove(history,1) end end end; persist(); rednet.send(id,pending or {kind='command',cmd='status'},protocol)
+   if m.kind=='poll' then last=m; local latest=latestReport(m); if latest and latest.id~=reportId then reportId=latest.id; notify("Missao recebida! [4] Relatorios"); end; seen=os.clock(); lastTime=os.epoch('utc'); if type(m.pos)=='table' then local prev=history[#history]; if not prev or prev[1]~=m.pos[1] or prev[2]~=m.pos[2] or prev[3]~=m.pos[3] then history[#history+1]={m.pos[1],m.pos[2],m.pos[3]}; if #history>100 then table.remove(history,1) end end end; persist(); rednet.send(id,pending or {kind='command',cmd='status'},protocol)
    elseif m.kind=='ack' and pending and m.seq==pending.seq then ack=pending.cmd..': '..(m.accepted and 'Aceito' or 'Recusado'); pending=table.remove(queue,1); if not m.accepted then queue={}; pending=nil end; notify(ack); persist() end
   end
  end
@@ -54,7 +55,7 @@ local function send(m)
  ack='Aguardando contato: '..m.cmd; notify(ack); persist()
 end
 local function advanced()
- print('GEO MINER CONTROL 0.4.0 | ID '..os.getComputerID()..' | Turtle '..target)
+ print('GEO MINER CONTROL 0.4.1 | ID '..os.getComputerID()..' | Turtle '..target)
  print('start return pause resume status catalog priority all limits range stats pair locate history home exit\nmode offline addore timers preset')
  while true do
   write('> '); local line=read(); local a={}; for w in line:gmatch('%S+') do a[#a+1]=w end
@@ -93,7 +94,7 @@ local function draw()
   line('Estado: '..(names[m.status] or m.status or 'Sem dados'))
   line('Alvo Y '..tostring(m.layer or '?')..' | Fuel '..tostring(m.fuel or '?'))
   line('Slots livres: '..tostring(m.free or '?')..' / 16')
-  local r=m.activeReport; if r then line('Mineracao: '..fmt(r.times.mining)..' / '..fmt(r.requested)); line('Acesso: '..fmt(r.times.access)..' | Ores: '..sum(r.ores)) else line('Mineracao: --'); line('Ultima: '..(m.report and sum(m.report.items)..' itens no bau' or 'sem relatorio')) end
+  local r=m.activeReport; if r then line('Mineracao: '..fmt(r.times.mining)..' / '..fmt(r.requested)); line('Acesso: '..fmt(r.times.access)..' | Minerios: '..sum(r.ores)) else line('Mineracao: --'); line('Ultima: '..(latestReport(m) and sum(latestReport(m).items)..' itens no bau' or 'sem relatorio')) end
   line('Motivo: '..tostring(m.reason or '--'),colors.lightGray)
   line('Comando: '..tostring(ack or '--'),colors.lightGray)
   line('Fila: '..(#queue+(pending and 1 or 0))..' | '..(m.version or '?'))
