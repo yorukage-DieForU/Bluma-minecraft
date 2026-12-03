@@ -1,4 +1,4 @@
--- GEO MINER CONTROL 0.4.1
+-- GEO MINER CONTROL 0.5.0
 local protocol='geominer.v3'
 local side
 for _,n in ipairs(peripheral.getNames()) do if peripheral.hasType(n,'modem') and peripheral.call(n,'isWireless') then side=n; break end end
@@ -55,8 +55,8 @@ local function send(m)
  ack='Aguardando contato: '..m.cmd; notify(ack); persist()
 end
 local function advanced()
- print('GEO MINER CONTROL 0.4.1 | ID '..os.getComputerID()..' | Turtle '..target)
- print('start return pause resume status catalog priority all limits range stats pair locate history home exit\nmode offline addore timers preset')
+ print('GEO MINER CONTROL 0.5.0 | ID '..os.getComputerID()..' | Turtle '..target)
+ print('start return pause resume status catalog priority all limits range stats pair locate history home exit\nmode offline addore timers preset profile waste')
  while true do
   write('> '); local line=read(); local a={}; for w in line:gmatch('%S+') do a[#a+1]=w end
   local c=a[1]
@@ -75,8 +75,10 @@ local function advanced()
   elseif c=='priority' and a[2] and tonumber(a[3]) then send({cmd=c,ore=a[2],value=tonumber(a[3])})
   elseif c=='limits' and tonumber(a[2]) and tonumber(a[3]) and tonumber(a[4]) then send({cmd=c,homeY=tonumber(a[2]),minY=tonumber(a[3]),maxY=tonumber(a[4])})
   elseif c=='range' and tonumber(a[2]) then send({cmd=c,value=tonumber(a[2])})
+  elseif c=='profile' and a[2] then local ores={}; for i=3,#a do ores[#ores+1]=a[i] end; send({cmd=c,value=a[2],ores=ores})
+  elseif c=='waste' and (a[2]=='on' or a[2]=='off') then send({cmd=c,value=a[2]=='on'})
   elseif c=='preset' or c=='start' or c=='return' or c=='pause' or c=='resume' or c=='all' then send({cmd=c})
-  else print('priority <id> <0-3> | limits <HOME Y> <minY> <maxY> | range <6-48>') end
+  else print('priority <id> <0-5> | limits <HOME Y> <minY> <maxY> | range <6-48>') end
  end
 end
 
@@ -87,7 +89,7 @@ local function draw()
  local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); local y=1
  local function line(t,c,b) if y>=h then return end; term.setCursorPos(1,y); term.setBackgroundColor(b or colors.black); term.setTextColor(c or colors.white); term.clearLine(); term.write(tostring(t or ''):sub(1,w)); y=y+1 end
  local online=seen and os.clock()-seen<10
- line(' GEO MINER / 04',colors.white,colors.blue)
+ line(' GEO MINER / 05',colors.white,colors.blue)
  line(' T'..target..' | '..(online and 'ONLINE' or 'OFFLINE / ultimo dado'),online and colors.lime or colors.orange)
  if screen=='home' then
   local m=last or {}; local names={ACCESS='Deslocamento',MINING='Mineracao',RETURNING='Retornando',DOCK_WAIT='Na estacao',HOME='Pronta',BLOCKED='Bloqueada',PREPARING='Preparando',PAUSED='Pausada'}
@@ -105,7 +107,7 @@ local function draw()
   line('[6] Avancado  [7] Localizar',colors.cyan)
  elseif screen=='config' then
   local m=last or {}; local t=m.timers or {}
-  line('CONFIGURACAO',colors.cyan); line('Modo: '..tostring(m.mineMode)); line('Minerar: '..fmt(t[1])); line('Limite acesso: '..fmt(t[2])); line('Espera HOME: '..fmt(t[3])); line('Sem sinal: '..tostring(m.offline)); line(''); line('[1] Perfil todos os minerios'); line('[2] Tempo de mineracao'); line('[3] Camada / automatico'); line('[4] ID da turtle'); line('Aplicar somente no HOME.',colors.orange)
+  line('CONFIGURACAO',colors.cyan); line('Perfil: '..tostring(m.profile or m.mineMode)); line('Minerar: '..fmt(t[1])); line('Limite acesso: '..fmt(t[2])); line('Espera HOME: '..fmt(t[3])); line('Sem sinal: '..tostring(m.offline)); line(''); line('[1] Perfil industrial (60 min)'); line('[2] Tempo de mineracao'); line('[3] Camada / automatico'); line('[4] ID da turtle'); line('[5] Selecionar minerios'); line('[6] Todos sem prioridade'); line('[7] Descarte: '..(m.discardWaste and 'ON' or 'OFF')); line('Aplicar somente no HOME.',colors.orange)
  elseif screen=='reports' then
   local reports=last and (last.reports or (last.report and {last.report})) or {}; local r=reports[offset+1]; line('MISSOES | '..(offset+1)..'/'..#reports,colors.cyan)
   if r then local t=r.times or {}; line('Alvo Y '..r.goal..' | '..(r.ok and 'Camada atingida' or 'Interrompida')); line('Acesso '..fmt(t.access)..' / Mina '..fmt(t.mining)); line('Volta '..fmt(t.returning)..' / Bau '..fmt(t.dock)); line('Meta '..fmt(r.requested)..' | Ores '..sum(r.ores)); line('Fim: '..tostring(r.reason),colors.orange); line('Total: '..fmt((t.access or 0)+(t.mining or 0)+(t.returning or 0)+(t.dock or 0))); line('Itens no bau: '..sum(r.items)..' [Enter detalhes]'); local a=entries(r.items); for i=1,math.min(#a,math.max(0,h-y-2)) do line(a[i][2]..' x '..a[i][1]) end else line('Nenhum relatorio recebido') end
@@ -131,8 +133,11 @@ local function ui()
     if k==keys.one then send({cmd='start'}) elseif k==keys.two then send({cmd='return'}) elseif k==keys.three then send({cmd=last and last.status=='PAUSED' and 'resume' or 'pause'}) elseif k==keys.four then screen='reports'; offset=0 elseif k==keys.five then screen='config' elseif k==keys.six then term.clear(); term.setCursorPos(1,1); advanced() elseif k==keys.seven then screen='location' end
    elseif screen=='config' then
     if k==keys.one then send({cmd='preset'}); screen='home'
-    elseif k==keys.two then local n=tonumber(prompt('Minutos minerando (1-30):')); if n and n>=1 and n<=30 and n%1==0 then send({cmd='timers',mine=n*60,total=math.max(n*60,last and last.timers and last.timers[2] or 5400),dock=last and last.timers and last.timers[3] or 30}); screen='home' end
+    elseif k==keys.two then local n=tonumber(prompt('Minutos minerando (1-120):')); if n and n>=1 and n<=120 and n%1==0 then send({cmd='timers',mine=n*60,total=math.max(n*60,last and last.timers and last.timers[2] or 5400),dock=last and last.timers and last.timers[3] or 30}); screen='home' end
     elseif k==keys.three then local v=prompt('auto ou camada Y (ex: -54)'); local n=tonumber(v); if v=='auto' then send({cmd='mode',value='auto'}); screen='home' elseif n and n%1==0 and n>=-64 and n<=319 then send({cmd='mode',value='layer',y=n}); screen='home' end
+    elseif k==keys.five then local v=prompt('Recursos separados por espaco (ex: coal iron mithril)'); local a={}; for n in v:gmatch('%S+') do a[#a+1]=n end; if #a>0 then send({cmd='profile',value='selected',ores=a}); screen='home' end
+    elseif k==keys.six then send({cmd='profile',value='all'}); screen='home'
+    elseif k==keys.seven then send({cmd='waste',value=not (last and last.discardWaste)}); screen='home'
     elseif k==keys.four then local n=tonumber(prompt('ID da turtle:')); if n and n>=0 and n%1==0 then target=n; settings.set('geominer.target',n); settings.save(); pending=nil; queue={}; restore(); screen='home' end end
    elseif screen=='reports' then
     if k==keys.down or k==keys.right then offset=math.min(math.max(0,#(last and last.reports or {})-1),offset+1) elseif k==keys.up or k==keys.left then offset=math.max(0,offset-1) elseif k==keys.enter then screen='items'; itemOffset=0 end

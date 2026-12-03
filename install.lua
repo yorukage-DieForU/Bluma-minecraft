@@ -1,7 +1,7 @@
--- GEO MINER universal installer 0.4.1
+-- GEO MINER universal installer 0.5.0
 local miner=[====[
--- GEO MINER 0.4.1 - CC:Tweaked / Advanced Peripherals
-local VERSION='0.4.1'
+-- GEO MINER 0.5.0 - CC:Tweaked / Advanced Peripherals
+local VERSION='0.5.0'
 local FILE='/geominer.state'
 local cfg={radius=8,range=48,protect=5,reserve=160,free=3,scanBudget=80,coal=16}
 local args={...}
@@ -22,9 +22,12 @@ local saved=textutils.unserialize(readfile(configFile) or '')
 if type(saved)=='table' then for k,v in pairs(saved) do cfg[k]=v end end
 cfg.priorities=cfg.priorities or {}; cfg.catalog=cfg.catalog or {}; cfg.minY=cfg.minY or -64; cfg.maxY=cfg.maxY or 319
 cfg.mineMode=cfg.mineMode or 'auto'; cfg.layer=cfg.layer or -54; cfg.offline=cfg.offline or 'return'; cfg.layerIndex=cfg.layerIndex or 1; cfg.extraOres=cfg.extraOres or {}
-cfg.mineSeconds=math.max(60,math.min(1800,tonumber(cfg.mineSeconds) or 600))
+cfg.mineSeconds=math.max(60,math.min(7200,tonumber(cfg.mineSeconds) or 600))
 cfg.missionSeconds=math.max(120,math.min(7200,tonumber(cfg.missionSeconds) or 1800))
 cfg.dockSeconds=math.max(15,math.min(300,tonumber(cfg.dockSeconds) or 15))
+cfg.profile=cfg.profile or 'industrial'
+if cfg.discardWaste==nil then cfg.discardWaste=true end
+cfg.selected=cfg.selected or {}
 local function expired()
  local now=os.clock()
  return (remote.deadline and now>=remote.deadline) or (remote.mineDeadline and now>=remote.mineDeadline)
@@ -148,6 +151,40 @@ local function compact()
  for i=1,15 do if turtle.getItemCount(i)>0 then turtle.select(i); for j=i+1,16 do if turtle.getItemCount(j)>0 and turtle.compareTo(j) and turtle.getItemSpace(j)>0 then turtle.transferTo(j,math.min(64,turtle.getItemCount(i),turtle.getItemSpace(j))) end end end end
  turtle.select(old)
 end
+local waste={}
+for _,n in ipairs({'stone','cobblestone','deepslate','cobbled_deepslate','diorite','andesite','granite','dirt','gravel','tuff'}) do waste['minecraft:'..n]=true end
+local function cleanInventory()
+ if cfg.discardWaste and s and math.max(math.abs(s.x),math.abs(s.y),math.abs(s.z))>cfg.protect then
+  local old=turtle.getSelectedSlot()
+  -- Only drop into a non-inventory space. Never dump into a chest or machine.
+  local function openSpace(inspect,side)
+   if peripheral.isPresent(side) then return false end
+   local ok,b=inspect(); return not ok or (b and b.name=='minecraft:water')
+  end
+  local drop=openSpace(turtle.inspectDown,'bottom') and turtle.dropDown or openSpace(turtle.inspectUp,'top') and turtle.dropUp or openSpace(turtle.inspect,'front') and turtle.drop
+  if drop then for i=1,16 do local item=turtle.getItemDetail(i); if item and waste[item.name] then
+   turtle.select(i); while turtle.getItemCount(i)>0 do local before=turtle.getItemCount(i); drop(math.min(64,before)); local n=before-turtle.getItemCount(i); if n<=0 then break end
+    if cfg.activeReport then local t=cfg.activeReport; t.discarded=t.discarded or {}; t.discarded[item.name]=(t.discarded[item.name] or 0)+n end
+   end end end end
+  turtle.select(old)
+ end
+ compact()
+end
+local function resource(n)
+ local k=n:match(':(.+)') or n
+ k=k:gsub('^deepslate_',''):gsub('^nether_',''):gsub('^end_',''):gsub('^ore_',''):gsub('_ore$',''):gsub('_ore_.*$','')
+ if k=='mythril' then k='mithril' end
+ return k
+end
+local weights={mithril=5,diamond=5,osmium=5,zinc=5,iron=5,gold=5,redstone=5,coal=4,copper=3,tin=3,lead=3,uranium=3,fluorite=3,nickel=3,silver=3,aluminum=3,aluminium=3,lapis=3,emerald=3}
+local function wanted(n)
+ if cfg.profile=='selected' then return cfg.selected[resource(n)]==true or cfg.selected[n]==true end
+ return (cfg.priorities[n] or 2)>0
+end
+local function weight(n)
+ if cfg.priorities[n] then return cfg.priorities[n] end
+ return cfg.profile=='industrial' and (weights[resource(n)] or 2) or 2
+end
 local function ore(b)
  if not b or not b.name then return false end
  if cfg.extraOres[b.name] or b.name:match('^[%w_.%-]+:.*_ore$') or b.name:match('^[%w_.%-]+:ore_[%w_]+$') or b.name:match('^[%w_.%-]+:.*_ore_[%w_]+$') then return true end
@@ -160,7 +197,7 @@ for _,n in ipairs({'stone','deepslate','tuff','andesite','diorite','granite','di
 local function water(b) return b and (b.name=='minecraft:water' or b.name=='minecraft:flowing_water') end
 local function safe(b)
  if not b or not b.name then return false end
- if water(b) or natural[b.name] or (ore(b) and (cfg.priorities[b.name] or 2)>0) then return true end
+ if water(b) or natural[b.name] or (ore(b) and wanted(b.name)) then return true end
  for k,v in pairs(b.tags or {}) do local t=type(k)=='string' and k or v; if t=='minecraft:base_stone_overworld' or t=='minecraft:base_stone_nether' or t=='minecraft:dirt' then return true end end
  return false
 end
@@ -200,7 +237,7 @@ local function move(d, mining, returning)
    if returning then table.remove(s.path) else s.path[#s.path+1]=d end
   end
   s.pending=nil; s.intent=nil; save()
-  if ok then return true end
+  if ok then if mining and not returning then cleanInventory() end; return true end
   sleep(.3)
  end
  return false,'movimento bloqueado'
@@ -214,8 +251,13 @@ local function desiredY()
  if cfg.mineMode=='deep' then return -54 end
  if cfg.mineMode=='layer' or cfg.mineMode=='target' then return cfg.layer end
  local layers={-54,16,0,-32,48,96,128}
+ if cfg.profile=='selected' then
+  local ymap={coal=96,diamond=-54,redstone=-54,iron=16,gold=-16,copper=48,lapis=0,emerald=128}
+  local a,seen={},{}; for k in pairs(cfg.selected) do local y=ymap[resource(k)]; if y and not seen[y] then a[#a+1]=y; seen[y]=true end end
+  if #a>0 then table.sort(a); layers=a end
+ end
  if cfg.mineMode=='auto' or cfg.mineMode=='all' then
-  for i=0,#layers-1 do local j=(cfg.layerIndex+i-1)%#layers+1; if layers[j]>=cfg.minY and layers[j]<=cfg.maxY then return layers[j],j end end
+  for i=0,#layers-1 do local j=(cfg.layerIndex+i-1)%#layers+1; if layers[j]>=cfg.minY and layers[j]<=cfg.maxY then return layers[j],j,#layers end end
  end
  return math.max(cfg.minY,math.min(cfg.maxY,cfg.layer))
 end
@@ -276,8 +318,8 @@ local function targets(blocks)
   local x,y,z=s.x+b.x,s.y+b.y,s.z+b.z
   local dist=math.abs(b.x)+math.abs(b.y)+math.abs(b.z)
   cfg.catalog[b.name]=true
-  if dist>0 and (cfg.priorities[b.name] or 2)>0 and inRange(x,y,z) and not protected(x,y,z) then
-   local priority=((cfg.priorities[b.name] or 2)-2)*12 + 6/(1+(remote.counts[b.name] or 0))
+  if dist>0 and wanted(b.name) and inRange(x,y,z) and not protected(x,y,z) then
+   local priority=(weight(b.name)-2)*32 + 6/(1+(remote.counts[b.name] or 0))
     if cfg.mineMode=='target' and b.name==cfg.targetOre then priority=priority+100 end
    out[#out+1]={x=x,y=y,z=z,score=dist-priority,name=b.name}
   end
@@ -316,7 +358,7 @@ local function approach(target)
   if not ensure(#s.path+2*#route+cfg.reserve) then return false end
   local failed=false
   for _,d in ipairs(route) do
-   if free()<cfg.free then return false end
+   cleanInventory(); if free()<cfg.free then return false end
    local x,y,z=nextpos(d); local ok=move(d,true,false)
    if not ok then map[key(x,y,z)]={name='blocked'}; failed=true; break end
    map[key(x,y,z)]=nil
@@ -331,7 +373,7 @@ local function travelLayer(goal)
  local lastScanY=nil
  while s.y~=dy do
   if checkpoint and not checkpoint() then return false,'retorno solicitado' end
-  compact(); if free()<cfg.free then return false,'inventario cheio no acesso' end
+  cleanInventory(); if free()<cfg.free then return false,'inventario cheio no acesso' end
   local direction=dy<s.y and 6 or 5
   local before=s.y
   -- Inspect directly on clear vertical access; scan only if blocked.
@@ -401,7 +443,7 @@ local function mission()
  if not s then return recordReason('Configure HOME primeiro') end
  if not geo then return recordReason('Scanner ausente: restaure o equipamento antes de iniciar') end
  if not cfg.homeY then return recordReason('Registre XYZ HOME na opcao 13') end
- local goal,layerIndex=desiredY()
+ local goal,layerIndex,layerCount=desiredY()
  if goal<cfg.minY or goal>cfg.maxY then return recordReason('Camada alvo fora dos limites') end
  local ms=modemSlot(); local md=ms and turtle.getItemDetail(ms)
  if remote.active and cfg.offline~='continue' and math.abs(cfg.homeY-goal)>48 and md and md.name=='computercraft:wireless_modem_normal' then return recordReason('Camada profunda: use offline continue ou modem Ender') end
@@ -420,7 +462,7 @@ local function mission()
   if not reached then break end
   visited[key(s.x,s.y,s.z)]=(visited[key(s.x,s.y,s.z)] or 0)+1
   if checkpoint and not checkpoint() then recordReason(expired() and 'Tempo de mineracao concluido' or 'Retorno solicitado'); break end
-  compact(); if free()<cfg.free then recordReason('Inventario cheio'); break end
+  cleanInventory(); if free()<cfg.free then recordReason('Inventario cheio'); break end
   if not ensure(#s.path+cfg.reserve+cfg.scanBudget+2) then recordReason('Reserva de combustivel'); break end
   local b,err=scan(); if not b then recordReason(expired() and 'Tempo de mineracao concluido' or (remote.abort and 'Retorno solicitado' or 'Scanner: '..tostring(err))); break end
   remember(b); local ts=targets(b); local progressed=false
@@ -445,7 +487,7 @@ local function mission()
  local stopReason=cfg.lastReason
  reportPhase('returning'); remote.status="RETURNING"; ok,e=home(); if not ok then remote.status="BLOCKED"; return recordReason('RETORNO BLOQUEADO: '..tostring(e)) end
  reportPhase('dock'); ok,e=service(); remote.status=ok and 'HOME' or 'BLOCKED'; say(ok and 'HOME: ciclo concluido' or tostring(e)); if not ok then if e=='carvao insuficiente' then finishReport(reached,stopReason) end; recordReason(e); return false end
- finishReport(reached,stopReason); if reached and layerIndex then cfg.layerIndex=layerIndex%7+1; saveConfig() end; return ok and (reached or reason=="inventario cheio no acesso") and not remote.abort
+ finishReport(reached,stopReason); if reached and layerIndex then cfg.layerIndex=layerIndex%(layerCount or 7)+1; saveConfig() end; return ok and (reached or reason=="inventario cheio no acesso") and not remote.abort
 end
 local function update(quiet)
  if s and (#s.path>0 or s.pending or not dockOK()) then return say('Atualize apenas em HOME') end
@@ -485,15 +527,22 @@ local function applyCommand(msg)
   if msg.value=='target' and type(msg.ore)~='string' then return false end
   cfg.mineMode=msg.value; if msg.y then cfg.layer=msg.y end; cfg.targetOre=msg.ore; saveConfig()
  elseif cmd=='preset' and s and #s.path==0 and remote.status~='MINING' and remote.status~='RETURNING' and remote.status~='ACCESS' and remote.status~='PREPARING' then
-  cfg.priorities={}; cfg.mineMode='auto'; cfg.layerIndex=1; cfg.offline='continue'; cfg.mineSeconds=1800; cfg.missionSeconds=5400; cfg.dockSeconds=30; saveConfig()
- elseif cmd=='offline'  and s and #s.path==0 and (msg.value=='continue' or msg.value=='return') then cfg.offline=msg.value; saveConfig()
+  cfg.priorities={}; cfg.profile='industrial'; cfg.selected={}; cfg.discardWaste=true; cfg.mineMode='auto'; cfg.layerIndex=1; cfg.offline='continue'; cfg.mineSeconds=3600; cfg.missionSeconds=5400; cfg.dockSeconds=30; saveConfig()
+ elseif (cmd=='profile' or cmd=='waste') and s and #s.path==0 and (remote.status=='HOME' or remote.status=='DOCK_WAIT' or remote.status=='IDLE' or remote.status=='BLOCKED') then
+  if cmd=='waste' then if type(msg.value)~='boolean' then return false end; cfg.discardWaste=msg.value
+  else
+   if msg.value~='industrial' and msg.value~='all' and msg.value~='selected' then return false end
+   local sel={}; if msg.value=='selected' then if type(msg.ores)~='table' or #msg.ores==0 or #msg.ores>100 then return false end; for _,n in ipairs(msg.ores) do if type(n)~='string' or not n:match('^[%w_:%.%-]+$') then return false end; sel[resource(n)]=true end end
+   cfg.profile=msg.value; cfg.selected=sel; cfg.priorities={}; cfg.mineMode='auto'; cfg.layerIndex=1
+  end; saveConfig()
+ elseif cmd=='offline'   and s and #s.path==0 and (msg.value=='continue' or msg.value=='return') then cfg.offline=msg.value; saveConfig()
  elseif cmd=='timers' and s and #s.path==0 and remote.status~='MINING' and remote.status~='RETURNING' and remote.status~='ACCESS' and remote.status~='PREPARING' then
   local a,b,c=msg.mine,msg.total,msg.dock
-  if type(a)~='number' or type(b)~='number' or type(c)~='number' or a%1~=0 or b%1~=0 or c%1~=0 or a<60 or a>1800 or b<a or b<120 or b>7200 or c<15 or c>300 then return false end
+  if type(a)~='number' or type(b)~='number' or type(c)~='number' or a%1~=0 or b%1~=0 or c%1~=0 or a<60 or a>7200 or b<120 or b>7200 or c<15 or c>300 then return false end
   cfg.mineSeconds,cfg.missionSeconds,cfg.dockSeconds=a,b,c; saveConfig()
  elseif cmd=='addore' and type(msg.ore)=='string' and msg.ore:match('^[%w_]+:[%w_]+$') then cfg.extraOres[msg.ore]=true; saveConfig()
- elseif cmd=='priority' and type(msg.ore)=='string' and type(msg.value)=='number' and msg.value>=0 and msg.value<=3 then cfg.priorities[msg.ore]=msg.value; saveConfig()
- elseif cmd=='all' then cfg.priorities={}; saveConfig()
+ elseif cmd=='priority' and type(msg.ore)=='string' and type(msg.value)=='number' and msg.value>=0 and msg.value<=5 then cfg.priorities[msg.ore]=msg.value; saveConfig()
+ elseif cmd=='all' then cfg.priorities={}; cfg.profile='all'; cfg.selected={}; saveConfig()
  elseif cmd=='limits' and s and #s.path==0 and type(msg.homeY)=='number' and type(msg.minY)=='number' and type(msg.maxY)=='number' and msg.minY<=msg.homeY and msg.homeY<=msg.maxY and msg.minY>=-64 and msg.maxY<=319 then cfg.homeY=msg.homeY; cfg.minY=msg.minY; cfg.maxY=msg.maxY; saveConfig()
  elseif cmd=='range' and s and #s.path==0 and type(msg.value)=='number' and msg.value>=6 and msg.value<=48 then cfg.range=math.floor(msg.value); saveConfig()
  elseif cmd~='status' and cmd~='catalog' then return false end
@@ -510,7 +559,7 @@ poll=function(force)
  local swapped,err=swap(side,slot); if not swapped then print(tostring(err)); remote.abort=true; remote.continuous=false; return false end
  local ok,err=pcall(function()
   rednet.open(side)
-  rednet.send(cfg.controller,{kind='poll',reports=cfg.reports,activeReport=reportView(),version=VERSION,reason=cfg.lastReason,status=remote.paused and 'PAUSED' or remote.status,pos=s and {s.x,s.y,s.z},origin=s and (s.absolute or cfg.manualHome),route=s and #s.path,fuel=turtle.getFuelLevel(),free=free(),counts=remote.counts,catalog=cfg.catalog,priorities=cfg.priorities,mineMode=cfg.mineMode,layer=desiredY(),offline=cfg.offline,timers={cfg.mineSeconds,cfg.missionSeconds,cfg.dockSeconds},remaining=(remote.deadline or remote.mineDeadline) and math.max(0,math.floor((remote.deadline or remote.mineDeadline)-now()))},PROTO)
+  rednet.send(cfg.controller,{kind='poll',reports=cfg.reports,activeReport=reportView(),version=VERSION,reason=cfg.lastReason,status=remote.paused and 'PAUSED' or remote.status,pos=s and {s.x,s.y,s.z},origin=s and (s.absolute or cfg.manualHome),route=s and #s.path,fuel=turtle.getFuelLevel(),free=free(),counts=remote.counts,catalog=cfg.catalog,priorities=cfg.priorities,mineMode=cfg.mineMode,layer=desiredY(),offline=cfg.offline,profile=cfg.profile,selected=cfg.selected,discardWaste=cfg.discardWaste,timers={cfg.mineSeconds,cfg.missionSeconds,cfg.dockSeconds},remaining=(remote.deadline or remote.mineDeadline) and math.max(0,math.floor((remote.deadline or remote.mineDeadline)-now()))},PROTO)
   local deadline=os.clock()+2
   repeat
    local id,msg=rednet.receive(PROTO,math.max(0,deadline-os.clock()))
@@ -652,7 +701,7 @@ while true do
 end
 ]====]
 local control=[====[
--- GEO MINER CONTROL 0.4.1
+-- GEO MINER CONTROL 0.5.0
 local protocol='geominer.v3'
 local side
 for _,n in ipairs(peripheral.getNames()) do if peripheral.hasType(n,'modem') and peripheral.call(n,'isWireless') then side=n; break end end
@@ -709,8 +758,8 @@ local function send(m)
  ack='Aguardando contato: '..m.cmd; notify(ack); persist()
 end
 local function advanced()
- print('GEO MINER CONTROL 0.4.1 | ID '..os.getComputerID()..' | Turtle '..target)
- print('start return pause resume status catalog priority all limits range stats pair locate history home exit\nmode offline addore timers preset')
+ print('GEO MINER CONTROL 0.5.0 | ID '..os.getComputerID()..' | Turtle '..target)
+ print('start return pause resume status catalog priority all limits range stats pair locate history home exit\nmode offline addore timers preset profile waste')
  while true do
   write('> '); local line=read(); local a={}; for w in line:gmatch('%S+') do a[#a+1]=w end
   local c=a[1]
@@ -729,8 +778,10 @@ local function advanced()
   elseif c=='priority' and a[2] and tonumber(a[3]) then send({cmd=c,ore=a[2],value=tonumber(a[3])})
   elseif c=='limits' and tonumber(a[2]) and tonumber(a[3]) and tonumber(a[4]) then send({cmd=c,homeY=tonumber(a[2]),minY=tonumber(a[3]),maxY=tonumber(a[4])})
   elseif c=='range' and tonumber(a[2]) then send({cmd=c,value=tonumber(a[2])})
+  elseif c=='profile' and a[2] then local ores={}; for i=3,#a do ores[#ores+1]=a[i] end; send({cmd=c,value=a[2],ores=ores})
+  elseif c=='waste' and (a[2]=='on' or a[2]=='off') then send({cmd=c,value=a[2]=='on'})
   elseif c=='preset' or c=='start' or c=='return' or c=='pause' or c=='resume' or c=='all' then send({cmd=c})
-  else print('priority <id> <0-3> | limits <HOME Y> <minY> <maxY> | range <6-48>') end
+  else print('priority <id> <0-5> | limits <HOME Y> <minY> <maxY> | range <6-48>') end
  end
 end
 
@@ -741,7 +792,7 @@ local function draw()
  local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); local y=1
  local function line(t,c,b) if y>=h then return end; term.setCursorPos(1,y); term.setBackgroundColor(b or colors.black); term.setTextColor(c or colors.white); term.clearLine(); term.write(tostring(t or ''):sub(1,w)); y=y+1 end
  local online=seen and os.clock()-seen<10
- line(' GEO MINER / 04',colors.white,colors.blue)
+ line(' GEO MINER / 05',colors.white,colors.blue)
  line(' T'..target..' | '..(online and 'ONLINE' or 'OFFLINE / ultimo dado'),online and colors.lime or colors.orange)
  if screen=='home' then
   local m=last or {}; local names={ACCESS='Deslocamento',MINING='Mineracao',RETURNING='Retornando',DOCK_WAIT='Na estacao',HOME='Pronta',BLOCKED='Bloqueada',PREPARING='Preparando',PAUSED='Pausada'}
@@ -759,7 +810,7 @@ local function draw()
   line('[6] Avancado  [7] Localizar',colors.cyan)
  elseif screen=='config' then
   local m=last or {}; local t=m.timers or {}
-  line('CONFIGURACAO',colors.cyan); line('Modo: '..tostring(m.mineMode)); line('Minerar: '..fmt(t[1])); line('Limite acesso: '..fmt(t[2])); line('Espera HOME: '..fmt(t[3])); line('Sem sinal: '..tostring(m.offline)); line(''); line('[1] Perfil todos os minerios'); line('[2] Tempo de mineracao'); line('[3] Camada / automatico'); line('[4] ID da turtle'); line('Aplicar somente no HOME.',colors.orange)
+  line('CONFIGURACAO',colors.cyan); line('Perfil: '..tostring(m.profile or m.mineMode)); line('Minerar: '..fmt(t[1])); line('Limite acesso: '..fmt(t[2])); line('Espera HOME: '..fmt(t[3])); line('Sem sinal: '..tostring(m.offline)); line(''); line('[1] Perfil industrial (60 min)'); line('[2] Tempo de mineracao'); line('[3] Camada / automatico'); line('[4] ID da turtle'); line('[5] Selecionar minerios'); line('[6] Todos sem prioridade'); line('[7] Descarte: '..(m.discardWaste and 'ON' or 'OFF')); line('Aplicar somente no HOME.',colors.orange)
  elseif screen=='reports' then
   local reports=last and (last.reports or (last.report and {last.report})) or {}; local r=reports[offset+1]; line('MISSOES | '..(offset+1)..'/'..#reports,colors.cyan)
   if r then local t=r.times or {}; line('Alvo Y '..r.goal..' | '..(r.ok and 'Camada atingida' or 'Interrompida')); line('Acesso '..fmt(t.access)..' / Mina '..fmt(t.mining)); line('Volta '..fmt(t.returning)..' / Bau '..fmt(t.dock)); line('Meta '..fmt(r.requested)..' | Ores '..sum(r.ores)); line('Fim: '..tostring(r.reason),colors.orange); line('Total: '..fmt((t.access or 0)+(t.mining or 0)+(t.returning or 0)+(t.dock or 0))); line('Itens no bau: '..sum(r.items)..' [Enter detalhes]'); local a=entries(r.items); for i=1,math.min(#a,math.max(0,h-y-2)) do line(a[i][2]..' x '..a[i][1]) end else line('Nenhum relatorio recebido') end
@@ -785,8 +836,11 @@ local function ui()
     if k==keys.one then send({cmd='start'}) elseif k==keys.two then send({cmd='return'}) elseif k==keys.three then send({cmd=last and last.status=='PAUSED' and 'resume' or 'pause'}) elseif k==keys.four then screen='reports'; offset=0 elseif k==keys.five then screen='config' elseif k==keys.six then term.clear(); term.setCursorPos(1,1); advanced() elseif k==keys.seven then screen='location' end
    elseif screen=='config' then
     if k==keys.one then send({cmd='preset'}); screen='home'
-    elseif k==keys.two then local n=tonumber(prompt('Minutos minerando (1-30):')); if n and n>=1 and n<=30 and n%1==0 then send({cmd='timers',mine=n*60,total=math.max(n*60,last and last.timers and last.timers[2] or 5400),dock=last and last.timers and last.timers[3] or 30}); screen='home' end
+    elseif k==keys.two then local n=tonumber(prompt('Minutos minerando (1-120):')); if n and n>=1 and n<=120 and n%1==0 then send({cmd='timers',mine=n*60,total=math.max(n*60,last and last.timers and last.timers[2] or 5400),dock=last and last.timers and last.timers[3] or 30}); screen='home' end
     elseif k==keys.three then local v=prompt('auto ou camada Y (ex: -54)'); local n=tonumber(v); if v=='auto' then send({cmd='mode',value='auto'}); screen='home' elseif n and n%1==0 and n>=-64 and n<=319 then send({cmd='mode',value='layer',y=n}); screen='home' end
+    elseif k==keys.five then local v=prompt('Recursos separados por espaco (ex: coal iron mithril)'); local a={}; for n in v:gmatch('%S+') do a[#a+1]=n end; if #a>0 then send({cmd='profile',value='selected',ores=a}); screen='home' end
+    elseif k==keys.six then send({cmd='profile',value='all'}); screen='home'
+    elseif k==keys.seven then send({cmd='waste',value=not (last and last.discardWaste)}); screen='home'
     elseif k==keys.four then local n=tonumber(prompt('ID da turtle:')); if n and n>=0 and n%1==0 then target=n; settings.set('geominer.target',n); settings.save(); pending=nil; queue={}; restore(); screen='home' end end
    elseif screen=='reports' then
     if k==keys.down or k==keys.right then offset=math.min(math.max(0,#(last and last.reports or {})-1),offset+1) elseif k==keys.up or k==keys.left then offset=math.max(0,offset-1) elseif k==keys.enter then screen='items'; itemOffset=0 end
@@ -840,5 +894,5 @@ if fs.exists(startup) and not fs.isDir(startup) then
 end
 if fs.exists('/startup') or fs.isDir('/startup.lua') then canWrite=false; print('Startup existente: inicio automatico nao alterado') end
 if canWrite then local h=assert(fs.open(startup,'w')); h.write(boot); h.close() end
-print(args[1]=='clean' and 'Instalado 0.4.1. Configure HOME e pareamento novamente.' or 'Instalado 0.4.1. HOME, config e pareamento preservados.')
+print(args[1]=='clean' and 'Instalado 0.5.0. Configure HOME e pareamento novamente.' or 'Instalado 0.5.0. HOME, config e pareamento preservados.')
 print(turtle and 'Execute geominer' or 'Execute control')
